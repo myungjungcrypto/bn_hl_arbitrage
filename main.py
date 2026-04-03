@@ -13,6 +13,12 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
+# Suppress telegram/httpx loggers to prevent bot token leaking in URLs
+logging.getLogger("telegram").setLevel(logging.WARNING)
+logging.getLogger("telegram.ext").setLevel(logging.WARNING)
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
+
 
 async def monitoring_loop(monitor: SpreadMonitor, tg_bot: TelegramAlertBot):
     """Main polling loop: fetch prices, check spreads, send alerts."""

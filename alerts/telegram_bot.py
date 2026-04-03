@@ -25,7 +25,8 @@ class TelegramAlertBot:
                 parse_mode="HTML",
             )
         except Exception as e:
-            logger.error("Telegram send error: %s", e)
+            err_msg = str(e).replace(TELEGRAM_BOT_TOKEN, "***") if TELEGRAM_BOT_TOKEN else str(e)
+            logger.error("Telegram send error (%s): %s", type(e).__name__, err_msg)
 
     async def send_entry_alert(self, alert: dict):
         snap = alert["snapshot"]
