@@ -1,4 +1,4 @@
-"""Debug v3 - find WTIOIL/BRENTOIL on Hyperliquid by trying all possible API patterns."""
+"""Debug v4 - dump dex=xyz universe to find exact oil perp names."""
 import asyncio
 import aiohttp
 import json
@@ -6,127 +6,63 @@ import json
 HL_API = "https://api.hyperliquid.xyz/info"
 
 
-async def post_info(session, payload):
-    try:
-        async with session.post(HL_API, json=payload) as resp:
-            if resp.status != 200:
-                return None
-            ct = resp.headers.get("content-type", "")
-            if "json" in ct:
-                return await resp.json()
-            text = await resp.text()
-            try:
-                return json.loads(text)
-            except json.JSONDecodeError:
-                return None
-    except Exception as e:
-        return None
-
-
 async def main():
     async with aiohttp.ClientSession() as session:
+        # 1. dex=xyz metaAndAssetCtxs - dump ALL names and prices in $100-$120 range
+        print("[1] metaAndAssetCtxs with dex='xyz' - ALL perps:")
+        async with session.post(HL_API, json={"type": "metaAndAssetCtxs", "dex": "xyz"}) as resp:
+            data = await resp.json()
 
-        # 1. Try direct coin names in allMids
-        print("[1] Searching allMids for WTIOIL, BRENTOIL, and variations...")
-        mids = await post_info(session, {"type": "allMids"})
-        if isinstance(mids, dict):
-            search_terms = ["WTIOIL", "BRENTOIL", "WTI", "BRENT", "OIL", "USOIL",
-                            "wtioil", "brentoil", "wti", "brent"]
-            for term in search_terms:
-                if term in mids:
-                    print(f"  FOUND exact key '{term}': ${mids[term]}")
+        if isinstance(data, list) and len(data) == 2:
+            universe = data[0]["universe"]
+            ctxs = data[1]
+            print(f"Total perps: {len(universe)}")
 
-            # Search as substring in ALL keys
-            for k, v in mids.items():
-                k_upper = k.upper()
-                if any(t in k_upper for t in ["WTIOIL", "BRENTOIL", "USOIL"]):
-                    print(f"  FOUND substring match '{k}': ${v}")
-
-            # Find ALL keys with price $105-$115
-            print("\n  Keys with price $105-$115:")
-            for k, v in sorted(mids.items()):
-                try:
-                    price = float(v)
-                    if 105 < price < 115:
-                        print(f"    {k}: ${price:.2f}")
-                except ValueError:
-                    pass
-
-        # 2. Get ALL perps from metaAndAssetCtxs and search by markPx
-        print("\n[2] metaAndAssetCtxs - perps with markPx $105-$115...")
-        meta = await post_info(session, {"type": "metaAndAssetCtxs"})
-        if isinstance(meta, list) and len(meta) == 2:
-            universe = meta[0]["universe"]
-            ctxs = meta[1]
+            # Show perps with price $100-$120
+            print(f"\nPerps with markPx $100-$120:")
             for i, (m, ctx) in enumerate(zip(universe, ctxs)):
                 px = float(ctx.get("markPx", 0))
-                if 105 < px < 115:
+                if 100 < px < 120:
                     print(f"  [{i}] {m.get('name')}: markPx=${px:.2f}, funding={ctx.get('funding')}")
-                # Also search by name
-                name = m.get("name", "").upper()
-                if any(t in name for t in ["OIL", "WTI", "BRENT", "CRUDE", "CL"]):
-                    print(f"  [{i}] {m.get('name')}: markPx=${px:.2f} (name match)")
 
-        # 3. Try the perp deploy info endpoint
-        print("\n[3] Trying to get builder perp deployment info...")
-        for payload in [
-            {"type": "deployInfo"},
-            {"type": "builderInfo"},
-            {"type": "tokenDetails", "tokenId": "WTIOIL"},
-            {"type": "perpDetails", "coin": "WTIOIL"},
-            {"type": "perpDetails", "coin": "@265"},
-        ]:
-            data = await post_info(session, payload)
-            if data:
-                print(f"  {payload}: {json.dumps(data)[:300]}")
+            # Search for oil keywords in names
+            print(f"\nPerps with OIL/WTI/BRENT/CL/CRUDE in name:")
+            for i, (m, ctx) in enumerate(zip(universe, ctxs)):
+                name = m.get("name", "")
+                if any(kw in name.upper() for kw in ["OIL", "WTI", "BRENT", "CL", "CRUDE", "BZ"]):
+                    px = float(ctx.get("markPx", 0))
+                    print(f"  [{i}] {name}: markPx=${px:.2f}")
 
-        # 4. Try trade.xyz specific API
-        print("\n[4] Trying trade.xyz API endpoints...")
-        trade_urls = [
-            "https://api.trade.xyz/info",
-            "https://trade.xyz/api/info",
-        ]
-        for url in trade_urls:
-            try:
-                async with session.post(url, json={"type": "allMids"}) as resp:
-                    if resp.status == 200:
-                        data = await resp.json()
-                        if isinstance(data, dict):
-                            for k, v in data.items():
-                                k_upper = k.upper()
-                                if any(t in k_upper for t in ["OIL", "WTI", "BRENT", "CL"]):
-                                    print(f"  {url} - FOUND '{k}': ${v}")
-                            # Price range
-                            for k, v in data.items():
-                                try:
-                                    if 105 < float(v) < 115:
-                                        print(f"  {url} - price match '{k}': ${v}")
-                                except ValueError:
-                                    pass
-                    else:
-                        print(f"  {url}: HTTP {resp.status}")
-            except Exception as e:
-                print(f"  {url}: {e}")
+            # Dump last 30 names (newer perps tend to be at the end)
+            print(f"\nLast 50 perp names:")
+            for i, m in enumerate(universe[-50:]):
+                idx = len(universe) - 50 + i
+                px = float(ctxs[idx].get("markPx", 0))
+                print(f"  [{idx}] {m.get('name')}: ${px:.2f}")
+        else:
+            print(f"Unexpected response: {str(data)[:300]}")
 
-        # 5. Check if PAXG is in the list (gold ~$3000+, known commodity on HL)
-        # to understand the naming pattern for commodities
-        print("\n[5] Known commodities in allMids (PAXG etc)...")
-        if isinstance(mids, dict):
-            for k, v in mids.items():
-                if k.upper() in ["PAXG", "GOLD", "SILVER", "XAU", "XAG"]:
-                    print(f"  {k}: ${v}")
+        # 2. Try without dex parameter for comparison
+        print(f"\n[2] Standard metaAndAssetCtxs (no dex) - perps $100-$120:")
+        async with session.post(HL_API, json={"type": "metaAndAssetCtxs"}) as resp:
+            data2 = await resp.json()
+        if isinstance(data2, list) and len(data2) == 2:
+            u2 = data2[0]["universe"]
+            c2 = data2[1]
+            print(f"Total: {len(u2)}")
+            for i, (m, ctx) in enumerate(zip(u2, c2)):
+                px = float(ctx.get("markPx", 0))
+                if 100 < px < 120:
+                    print(f"  [{i}] {m.get('name')}: markPx=${px:.2f}")
 
-        # 6. Show all non-@ keys with price $105-$115
-        print("\n[6] Non-@ keys with price $105-$115:")
-        if isinstance(mids, dict):
-            for k, v in sorted(mids.items()):
-                if not k.startswith("@"):
-                    try:
-                        price = float(v)
-                        if 105 < price < 115:
-                            print(f"  {k}: ${price:.2f}")
-                    except ValueError:
-                        pass
+        # 3. Check if dex=xyz returns different results than no dex
+        if isinstance(data, list) and isinstance(data2, list):
+            names1 = set(m.get("name") for m in data[0]["universe"])
+            names2 = set(m.get("name") for m in data2[0]["universe"])
+            diff = names1 - names2
+            print(f"\n[3] Perps ONLY in dex=xyz (not in standard): {diff}")
+            diff2 = names2 - names1
+            print(f"Perps ONLY in standard (not in dex=xyz): {diff2}")
 
 
 asyncio.run(main())
