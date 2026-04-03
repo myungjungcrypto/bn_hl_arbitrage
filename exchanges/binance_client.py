@@ -5,6 +5,8 @@ from config import BINANCE_FUTURES_BASE
 
 logger = logging.getLogger(__name__)
 
+REQUEST_TIMEOUT = aiohttp.ClientTimeout(total=10)
+
 
 class BinanceClient:
     def __init__(self):
@@ -12,7 +14,7 @@ class BinanceClient:
 
     async def _get_session(self) -> aiohttp.ClientSession:
         if self._session is None or self._session.closed:
-            self._session = aiohttp.ClientSession()
+            self._session = aiohttp.ClientSession(timeout=REQUEST_TIMEOUT)
         return self._session
 
     async def close(self):
@@ -30,8 +32,11 @@ class BinanceClient:
                     return None
                 data = await resp.json()
                 return float(data["markPrice"])
-        except Exception as e:
+        except aiohttp.ClientError as e:
             logger.error("Binance get_mark_price %s error: %s", symbol, e)
+            return None
+        except Exception as e:
+            logger.error("Binance get_mark_price %s unexpected error: %s", symbol, e)
             return None
 
     async def get_funding_rate(self, symbol: str) -> dict | None:
@@ -55,6 +60,9 @@ class BinanceClient:
                     "markPrice": float(data["markPrice"]),
                     "nextFundingTime": int(data["nextFundingTime"]),
                 }
-        except Exception as e:
+        except aiohttp.ClientError as e:
             logger.error("Binance get_funding_rate %s error: %s", symbol, e)
+            return None
+        except Exception as e:
+            logger.error("Binance get_funding_rate %s unexpected error: %s", symbol, e)
             return None

@@ -1,6 +1,5 @@
 import asyncio
 import logging
-import signal
 
 from config import PAIRS, POLL_INTERVAL, TELEGRAM_BOT_TOKEN
 from exchanges.binance_client import BinanceClient
@@ -54,28 +53,29 @@ async def main():
     monitor = SpreadMonitor(binance, hyperliquid)
     tg_bot = TelegramAlertBot(monitor)
 
-    # Build telegram app for command handling
     app = tg_bot.build_app()
 
-    # Run both: the telegram bot (for /status commands) and monitoring loop
     async with app:
         await app.start()
-        # Start the updater for incoming commands
         await app.updater.start_polling(drop_pending_updates=True)
 
         try:
             await monitoring_loop(monitor, tg_bot)
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, KeyboardInterrupt):
             logger.info("Shutting down...")
+        except Exception as e:
+            logger.error("Unexpected error in monitoring loop: %s", e)
         finally:
+            logger.info("Cleaning up...")
             await app.updater.stop()
             await app.stop()
             await binance.close()
             await hyperliquid.close()
+            logger.info("Cleanup complete.")
 
 
 if __name__ == "__main__":
     try:
         asyncio.run(main())
-    except KeyboardInterrupt:
-        logger.info("Stopped by user.")
+    except (KeyboardInterrupt, SystemExit):
+        logger.info("Stopped.")
