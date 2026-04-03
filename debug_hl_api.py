@@ -1,4 +1,4 @@
-"""Diagnostic script v2 - find oil perps among @ indexed builder coins."""
+"""Debug v3 - find WTIOIL/BRENTOIL on Hyperliquid by trying all possible API patterns."""
 import asyncio
 import aiohttp
 import json
@@ -7,90 +7,126 @@ HL_API = "https://api.hyperliquid.xyz/info"
 
 
 async def post_info(session, payload):
-    async with session.post(HL_API, json=payload) as resp:
-        return await resp.json()
+    try:
+        async with session.post(HL_API, json=payload) as resp:
+            if resp.status != 200:
+                return None
+            ct = resp.headers.get("content-type", "")
+            if "json" in ct:
+                return await resp.json()
+            text = await resp.text()
+            try:
+                return json.loads(text)
+            except json.JSONDecodeError:
+                return None
+    except Exception as e:
+        return None
 
 
 async def main():
     async with aiohttp.ClientSession() as session:
-        # 1. Get allMids and filter @ keys with oil-range prices ($50-$150)
-        print("[1] allMids - @ prefixed keys with oil-range prices ($50-$150)...")
+
+        # 1. Try direct coin names in allMids
+        print("[1] Searching allMids for WTIOIL, BRENTOIL, and variations...")
         mids = await post_info(session, {"type": "allMids"})
-        at_keys = {}
-        for k, v in mids.items():
-            if k.startswith("@"):
-                price = float(v)
-                if 50 < price < 150:
-                    at_keys[k] = v
-        print(f"@ keys in oil price range: {json.dumps(at_keys, indent=2)}")
+        if isinstance(mids, dict):
+            search_terms = ["WTIOIL", "BRENTOIL", "WTI", "BRENT", "OIL", "USOIL",
+                            "wtioil", "brentoil", "wti", "brent"]
+            for term in search_terms:
+                if term in mids:
+                    print(f"  FOUND exact key '{term}': ${mids[term]}")
 
-        # 2. Show ALL @ keys and prices
-        print(f"\n[2] ALL @ prefixed keys ({sum(1 for k in mids if k.startswith('@'))} total):")
-        for k, v in sorted(mids.items()):
-            if k.startswith("@"):
-                print(f"  {k}: ${float(v):.2f}")
+            # Search as substring in ALL keys
+            for k, v in mids.items():
+                k_upper = k.upper()
+                if any(t in k_upper for t in ["WTIOIL", "BRENTOIL", "USOIL"]):
+                    print(f"  FOUND substring match '{k}': ${v}")
 
-        # 3. Try perpMeta endpoint for builder perps
-        print("\n[3] Trying perpMeta for builder perps...")
-        for endpoint_type in ["perpMeta", "meta"]:
-            data = await post_info(session, {"type": endpoint_type})
-            if isinstance(data, dict):
-                universe = data.get("universe", [])
-                print(f"  {endpoint_type}: {len(universe)} perps")
-                oil = [m for m in universe if any(x in m.get("name","").upper() for x in ["CL","OIL","BRENT","WTI","CRUDE"])]
-                if oil:
-                    print(f"  Oil perps: {oil}")
+            # Find ALL keys with price $105-$115
+            print("\n  Keys with price $105-$115:")
+            for k, v in sorted(mids.items()):
+                try:
+                    price = float(v)
+                    if 105 < price < 115:
+                        print(f"    {k}: ${price:.2f}")
+                except ValueError:
+                    pass
 
-        # 4. Try to get info for specific @ indices that match oil prices
-        # WTI ~$65, Brent ~$68 range currently
-        print("\n[4] Checking @ keys details via assetCtxs...")
-        # Get the full universe to map index to name
+        # 2. Get ALL perps from metaAndAssetCtxs and search by markPx
+        print("\n[2] metaAndAssetCtxs - perps with markPx $105-$115...")
         meta = await post_info(session, {"type": "metaAndAssetCtxs"})
         if isinstance(meta, list) and len(meta) == 2:
             universe = meta[0]["universe"]
-            n_standard = len(universe)
-            print(f"  Standard perps count: {n_standard}")
+            ctxs = meta[1]
+            for i, (m, ctx) in enumerate(zip(universe, ctxs)):
+                px = float(ctx.get("markPx", 0))
+                if 105 < px < 115:
+                    print(f"  [{i}] {m.get('name')}: markPx=${px:.2f}, funding={ctx.get('funding')}")
+                # Also search by name
+                name = m.get("name", "").upper()
+                if any(t in name for t in ["OIL", "WTI", "BRENT", "CRUDE", "CL"]):
+                    print(f"  [{i}] {m.get('name')}: markPx=${px:.2f} (name match)")
 
-            # @ keys are likely index > n_standard (builder perps)
-            for k, v in at_keys.items():
-                idx = k[1:]  # remove @
-                print(f"  {k} = ${float(v):.2f} (index {idx})")
-
-        # 5. Try perpMetaAndAssetCtxs (different from metaAndAssetCtxs)
-        print("\n[5] Trying various API endpoints for builder perps...")
+        # 3. Try the perp deploy info endpoint
+        print("\n[3] Trying to get builder perp deployment info...")
         for payload in [
-            {"type": "perpMetaAndAssetCtxs"},
-            {"type": "allAssetCtxs"},
-            {"type": "universe"},
+            {"type": "deployInfo"},
+            {"type": "builderInfo"},
+            {"type": "tokenDetails", "tokenId": "WTIOIL"},
+            {"type": "perpDetails", "coin": "WTIOIL"},
+            {"type": "perpDetails", "coin": "@265"},
         ]:
             data = await post_info(session, payload)
-            if data and not isinstance(data, str):
-                print(f"  {payload['type']}: got {type(data).__name__}, len={len(data) if hasattr(data,'__len__') else 'N/A'}")
-            else:
-                print(f"  {payload['type']}: {str(data)[:100]}")
+            if data:
+                print(f"  {payload}: {json.dumps(data)[:300]}")
 
-        # 6. Try clearinghouseState or similar for builder perps info
-        print("\n[6] Trying to enumerate builder perps via different methods...")
-        # The @N format in allMids suggests these are builder perp indices
-        # Let's find the mapping by checking perp info
-        data = await post_info(session, {"type": "perpMetaAndAssetCtxs"})
-        if isinstance(data, list) and len(data) == 2:
-            all_universe = data[0].get("universe", [])
-            all_ctxs = data[1]
-            print(f"  perpMetaAndAssetCtxs: {len(all_universe)} perps")
-            oil = [(i, m) for i, m in enumerate(all_universe)
-                   if any(x in m.get("name","").upper() for x in ["CL","OIL","BRENT","WTI","CRUDE","BZ","USOIL"])]
-            if oil:
-                print(f"  Oil perps found: {oil}")
-                for idx, m in oil:
-                    if idx < len(all_ctxs):
-                        print(f"    {m}: ctx={all_ctxs[idx]}")
-            # Also show perps with markPx in oil range
-            print(f"\n  Perps with markPx in $50-$150 range:")
-            for i, (m, ctx) in enumerate(zip(all_universe, all_ctxs)):
-                px = float(ctx.get("markPx", 0))
-                if 50 < px < 150:
-                    print(f"    [{i}] {m.get('name','?')}: markPx=${px:.2f}")
+        # 4. Try trade.xyz specific API
+        print("\n[4] Trying trade.xyz API endpoints...")
+        trade_urls = [
+            "https://api.trade.xyz/info",
+            "https://trade.xyz/api/info",
+        ]
+        for url in trade_urls:
+            try:
+                async with session.post(url, json={"type": "allMids"}) as resp:
+                    if resp.status == 200:
+                        data = await resp.json()
+                        if isinstance(data, dict):
+                            for k, v in data.items():
+                                k_upper = k.upper()
+                                if any(t in k_upper for t in ["OIL", "WTI", "BRENT", "CL"]):
+                                    print(f"  {url} - FOUND '{k}': ${v}")
+                            # Price range
+                            for k, v in data.items():
+                                try:
+                                    if 105 < float(v) < 115:
+                                        print(f"  {url} - price match '{k}': ${v}")
+                                except ValueError:
+                                    pass
+                    else:
+                        print(f"  {url}: HTTP {resp.status}")
+            except Exception as e:
+                print(f"  {url}: {e}")
+
+        # 5. Check if PAXG is in the list (gold ~$3000+, known commodity on HL)
+        # to understand the naming pattern for commodities
+        print("\n[5] Known commodities in allMids (PAXG etc)...")
+        if isinstance(mids, dict):
+            for k, v in mids.items():
+                if k.upper() in ["PAXG", "GOLD", "SILVER", "XAU", "XAG"]:
+                    print(f"  {k}: ${v}")
+
+        # 6. Show all non-@ keys with price $105-$115
+        print("\n[6] Non-@ keys with price $105-$115:")
+        if isinstance(mids, dict):
+            for k, v in sorted(mids.items()):
+                if not k.startswith("@"):
+                    try:
+                        price = float(v)
+                        if 105 < price < 115:
+                            print(f"  {k}: ${price:.2f}")
+                    except ValueError:
+                        pass
 
 
 asyncio.run(main())
