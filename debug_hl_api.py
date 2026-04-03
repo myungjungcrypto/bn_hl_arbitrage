@@ -1,4 +1,4 @@
-"""Diagnostic script to check Hyperliquid API responses for oil perps."""
+"""Diagnostic script v2 - find oil perps among @ indexed builder coins."""
 import asyncio
 import aiohttp
 import json
@@ -8,75 +8,89 @@ HL_API = "https://api.hyperliquid.xyz/info"
 
 async def post_info(session, payload):
     async with session.post(HL_API, json=payload) as resp:
-        print(f"\n{'='*60}")
-        print(f"Request: {json.dumps(payload)}")
-        print(f"Status: {resp.status}")
-        data = await resp.json()
-        return data
+        return await resp.json()
 
 
 async def main():
     async with aiohttp.ClientSession() as session:
-        # 1. Check allMids for oil-related keys
-        print("\n[1] allMids - searching for oil/CL/BRENT related keys...")
+        # 1. Get allMids and filter @ keys with oil-range prices ($50-$150)
+        print("[1] allMids - @ prefixed keys with oil-range prices ($50-$150)...")
         mids = await post_info(session, {"type": "allMids"})
-        if isinstance(mids, dict):
-            oil_keys = {k: v for k, v in mids.items()
-                        if any(x in k.upper() for x in ["CL", "OIL", "BRENT", "WTI", "CRUDE", "BZ"])}
-            print(f"Oil-related keys found: {json.dumps(oil_keys, indent=2)}")
-            print(f"\nTotal keys: {len(mids)}")
-            print(f"First 30 keys: {list(mids.keys())[:30]}")
-        else:
-            print(f"Unexpected response type: {type(mids)}")
+        at_keys = {}
+        for k, v in mids.items():
+            if k.startswith("@"):
+                price = float(v)
+                if 50 < price < 150:
+                    at_keys[k] = v
+        print(f"@ keys in oil price range: {json.dumps(at_keys, indent=2)}")
 
-        # 2. Check standard metaAndAssetCtxs
-        print("\n[2] metaAndAssetCtxs (standard perps)...")
+        # 2. Show ALL @ keys and prices
+        print(f"\n[2] ALL @ prefixed keys ({sum(1 for k in mids if k.startswith('@'))} total):")
+        for k, v in sorted(mids.items()):
+            if k.startswith("@"):
+                print(f"  {k}: ${float(v):.2f}")
+
+        # 3. Try perpMeta endpoint for builder perps
+        print("\n[3] Trying perpMeta for builder perps...")
+        for endpoint_type in ["perpMeta", "meta"]:
+            data = await post_info(session, {"type": endpoint_type})
+            if isinstance(data, dict):
+                universe = data.get("universe", [])
+                print(f"  {endpoint_type}: {len(universe)} perps")
+                oil = [m for m in universe if any(x in m.get("name","").upper() for x in ["CL","OIL","BRENT","WTI","CRUDE"])]
+                if oil:
+                    print(f"  Oil perps: {oil}")
+
+        # 4. Try to get info for specific @ indices that match oil prices
+        # WTI ~$65, Brent ~$68 range currently
+        print("\n[4] Checking @ keys details via assetCtxs...")
+        # Get the full universe to map index to name
         meta = await post_info(session, {"type": "metaAndAssetCtxs"})
         if isinstance(meta, list) and len(meta) == 2:
             universe = meta[0]["universe"]
-            oil_perps = [(i, m) for i, m in enumerate(universe)
-                         if any(x in m.get("name", "").upper() for x in ["CL", "OIL", "BRENT", "WTI", "CRUDE", "BZ"])]
-            print(f"Oil perps in standard universe: {oil_perps}")
-            print(f"Total perps: {len(universe)}")
-            print(f"Last 10 names: {[m['name'] for m in universe[-10:]]}")
+            n_standard = len(universe)
+            print(f"  Standard perps count: {n_standard}")
 
-        # 3. Check builder metaAndAssetCtxs with builder="xyz"
-        print("\n[3] metaAndAssetCtxs with builder='xyz'...")
-        builder_meta = await post_info(session, {"type": "metaAndAssetCtxs", "builder": "xyz"})
-        if isinstance(builder_meta, list) and len(builder_meta) == 2:
-            b_universe = builder_meta[0]["universe"]
-            oil_b = [(i, m) for i, m in enumerate(b_universe)
-                     if any(x in m.get("name", "").upper() for x in ["CL", "OIL", "BRENT", "WTI", "CRUDE", "BZ"])]
-            print(f"Oil perps in xyz builder: {oil_b}")
-            print(f"Total builder perps: {len(b_universe)}")
-            if oil_b:
-                for idx, m in oil_b:
-                    ctx = builder_meta[1][idx]
-                    print(f"\n  {m['name']}: markPx={ctx.get('markPx')}, funding={ctx.get('funding')}, OI={ctx.get('openInterest')}")
-            print(f"All builder coin names: {[m['name'] for m in b_universe]}")
-        else:
-            print(f"Response: {json.dumps(builder_meta)[:500] if builder_meta else 'None'}")
+            # @ keys are likely index > n_standard (builder perps)
+            for k, v in at_keys.items():
+                idx = k[1:]  # remove @
+                print(f"  {k} = ${float(v):.2f} (index {idx})")
 
-        # 4. Try with builder address (xyz might need the actual address)
-        # Try "0x" prefixed builder addresses or other formats
-        print("\n[4] Trying other builder formats...")
-        for builder_val in ["0x78e10644b2e35b0166bDF42ec35453671eA3a41a", "xyz.trade"]:
-            data = await post_info(session, {"type": "metaAndAssetCtxs", "builder": builder_val})
-            if isinstance(data, list) and len(data) == 2:
-                names = [m["name"] for m in data[0]["universe"]]
-                print(f"  builder='{builder_val}': {len(names)} perps, names={names[:10]}")
+        # 5. Try perpMetaAndAssetCtxs (different from metaAndAssetCtxs)
+        print("\n[5] Trying various API endpoints for builder perps...")
+        for payload in [
+            {"type": "perpMetaAndAssetCtxs"},
+            {"type": "allAssetCtxs"},
+            {"type": "universe"},
+        ]:
+            data = await post_info(session, payload)
+            if data and not isinstance(data, str):
+                print(f"  {payload['type']}: got {type(data).__name__}, len={len(data) if hasattr(data,'__len__') else 'N/A'}")
             else:
-                print(f"  builder='{builder_val}': {type(data).__name__} response")
+                print(f"  {payload['type']}: {str(data)[:100]}")
 
-        # 5. Check spotMetaAndAssetCtxs
-        print("\n[5] spotMetaAndAssetCtxs...")
-        spot = await post_info(session, {"type": "spotMetaAndAssetCtxs"})
-        if isinstance(spot, list) and len(spot) >= 2:
-            tokens = spot[0].get("tokens", [])
-            oil_tokens = [t for t in tokens
-                          if any(x in t.get("name", "").upper() for x in ["CL", "OIL", "BRENT", "WTI", "CRUDE", "BZ"])]
-            print(f"Oil tokens in spot: {oil_tokens}")
-            print(f"Total spot tokens: {len(tokens)}")
+        # 6. Try clearinghouseState or similar for builder perps info
+        print("\n[6] Trying to enumerate builder perps via different methods...")
+        # The @N format in allMids suggests these are builder perp indices
+        # Let's find the mapping by checking perp info
+        data = await post_info(session, {"type": "perpMetaAndAssetCtxs"})
+        if isinstance(data, list) and len(data) == 2:
+            all_universe = data[0].get("universe", [])
+            all_ctxs = data[1]
+            print(f"  perpMetaAndAssetCtxs: {len(all_universe)} perps")
+            oil = [(i, m) for i, m in enumerate(all_universe)
+                   if any(x in m.get("name","").upper() for x in ["CL","OIL","BRENT","WTI","CRUDE","BZ","USOIL"])]
+            if oil:
+                print(f"  Oil perps found: {oil}")
+                for idx, m in oil:
+                    if idx < len(all_ctxs):
+                        print(f"    {m}: ctx={all_ctxs[idx]}")
+            # Also show perps with markPx in oil range
+            print(f"\n  Perps with markPx in $50-$150 range:")
+            for i, (m, ctx) in enumerate(zip(all_universe, all_ctxs)):
+                px = float(ctx.get("markPx", 0))
+                if 50 < px < 150:
+                    print(f"    [{i}] {m.get('name','?')}: markPx=${px:.2f}")
 
 
 asyncio.run(main())
