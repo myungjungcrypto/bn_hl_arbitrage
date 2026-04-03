@@ -11,7 +11,7 @@ class TelegramAlertBot:
     def __init__(self, monitor=None):
         self.bot = Bot(token=TELEGRAM_BOT_TOKEN)
         self.chat_id = TELEGRAM_CHAT_ID
-        self.monitor = monitor  # set after creation
+        self.monitor = monitor
         self._app: Application | None = None
 
     def set_monitor(self, monitor):
@@ -28,6 +28,15 @@ class TelegramAlertBot:
             err_msg = str(e).replace(TELEGRAM_BOT_TOKEN, "***") if TELEGRAM_BOT_TOKEN else str(e)
             logger.error("Telegram send error (%s): %s", type(e).__name__, err_msg)
 
+    def _format_funding(self, snap) -> str:
+        """Format funding rates as 1h basis."""
+        return (
+            f"펀딩레이트 (1h 기준):\n"
+            f"  BN: {snap.bn_funding_1h*100:+.4f}%\n"
+            f"  HL: {snap.hl_funding_1h*100:+.4f}%\n"
+            f"  차이: {(snap.hl_funding_1h - snap.bn_funding_1h)*100:+.4f}%"
+        )
+
     async def send_entry_alert(self, alert: dict):
         snap = alert["snapshot"]
         msg = (
@@ -36,9 +45,7 @@ class TelegramAlertBot:
             f"Hyperliquid: <b>${snap.hl_price:.2f}</b>\n"
             f"스프레드: <b>${snap.spread:+.2f}</b> ({snap.spread_pct:+.2f}%)\n\n"
             f"방향: <b>{snap.signal_text}</b>\n\n"
-            f"펀딩레이트:\n"
-            f"  BN: {snap.bn_funding*100:+.4f}%\n"
-            f"  HL: {snap.hl_funding*100:+.4f}%\n"
+            f"{self._format_funding(snap)}\n"
         )
         await self.send_message(msg)
 
@@ -53,9 +60,7 @@ class TelegramAlertBot:
             f"스프레드: <b>${snap.spread:+.2f}</b> ({snap.spread_pct:+.2f}%)\n\n"
             f"기존 포지션 ({prev_text}) 청산 타이밍\n"
             f"스프레드 방향이 반전되었습니다.\n\n"
-            f"펀딩레이트:\n"
-            f"  BN: {snap.bn_funding*100:+.4f}%\n"
-            f"  HL: {snap.hl_funding*100:+.4f}%\n"
+            f"{self._format_funding(snap)}\n"
         )
         await self.send_message(msg)
 
@@ -65,10 +70,10 @@ class TelegramAlertBot:
         elif alert["type"] == "exit":
             await self.send_exit_alert(alert)
 
-    # -- Telegram command handlers (for interactive use) --
+    # -- Telegram command handlers --
 
     async def cmd_status(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        """Handle /status command - show current spreads."""
+        """/status - 현재 스프레드 확인"""
         if self.monitor is None:
             await update.message.reply_text("Monitor not initialized.")
             return
@@ -78,12 +83,15 @@ class TelegramAlertBot:
             snap = await self.monitor.get_snapshot(pair_name)
             if snap:
                 threshold = SPREAD_THRESHOLDS.get(pair_name, 0.50)
+                cooldown = self.monitor.alert_cooldown.get(pair_name, 300)
+                muted = self.monitor.alert_muted.get(pair_name, False)
+                mute_icon = "🔇" if muted else "🔔"
                 lines.append(
-                    f"<b>{pair_name}</b>\n"
+                    f"<b>{pair_name}</b> {mute_icon}\n"
                     f"  BN: ${snap.bn_price:.2f} | HL: ${snap.hl_price:.2f}\n"
                     f"  스프레드: ${snap.spread:+.2f} ({snap.spread_pct:+.2f}%)\n"
-                    f"  펀딩 BN: {snap.bn_funding*100:+.4f}% | HL: {snap.hl_funding*100:+.4f}%\n"
-                    f"  임계값: ${threshold:.2f}\n"
+                    f"  펀딩(1h) BN: {snap.bn_funding_1h*100:+.4f}% | HL: {snap.hl_funding_1h*100:+.4f}%\n"
+                    f"  임계값: ${threshold:.2f} | 쿨다운: {cooldown}s\n"
                 )
             else:
                 lines.append(f"<b>{pair_name}</b>: 가격 조회 실패\n")
@@ -91,11 +99,12 @@ class TelegramAlertBot:
         await update.message.reply_text("\n".join(lines), parse_mode="HTML")
 
     async def cmd_set_threshold(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        """Handle /threshold WTI 0.30 - set alert threshold."""
+        """/threshold WTI 0.30 - 임계값 설정 (USD)"""
         if not context.args or len(context.args) < 2:
             await update.message.reply_text(
                 "사용법: /threshold <PAIR> <VALUE>\n"
-                "예: /threshold WTI 0.30"
+                "예: /threshold WTI 0.30\n"
+                "예: /threshold BRENT 0.50"
             )
             return
 
@@ -107,7 +116,7 @@ class TelegramAlertBot:
             return
 
         if pair not in PAIRS:
-            await update.message.reply_text(f"지원하지 않는 페어: {pair}")
+            await update.message.reply_text(f"지원하지 않는 페어: {pair}\n사용 가능: {', '.join(PAIRS.keys())}")
             return
 
         if self.monitor:
@@ -115,13 +124,81 @@ class TelegramAlertBot:
         SPREAD_THRESHOLDS[pair] = value
         await update.message.reply_text(f"✅ {pair} 임계값: ${value:.2f}로 설정됨")
 
+    async def cmd_set_cooldown(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        """/cooldown WTI 120 - 알림 간격 설정 (초)"""
+        if not context.args or len(context.args) < 2:
+            await update.message.reply_text(
+                "사용법: /cooldown <PAIR> <SECONDS>\n"
+                "예: /cooldown WTI 120\n"
+                "예: /cooldown BRENT 600"
+            )
+            return
+
+        pair = context.args[0].upper()
+        try:
+            seconds = int(context.args[1])
+        except ValueError:
+            await update.message.reply_text("잘못된 값입니다. 초 단위 정수를 입력하세요.")
+            return
+
+        if pair not in PAIRS:
+            await update.message.reply_text(f"지원하지 않는 페어: {pair}\n사용 가능: {', '.join(PAIRS.keys())}")
+            return
+
+        if self.monitor:
+            self.monitor.set_cooldown(pair, seconds)
+        await update.message.reply_text(f"✅ {pair} 알림 간격: {seconds}초로 설정됨")
+
+    async def cmd_mute(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        """/mute WTI - 특정 페어 알림 끄기"""
+        if not context.args:
+            await update.message.reply_text(
+                "사용법: /mute <PAIR>\n"
+                "예: /mute WTI\n"
+                "예: /mute BRENT"
+            )
+            return
+
+        pair = context.args[0].upper()
+        if pair not in PAIRS:
+            await update.message.reply_text(f"지원하지 않는 페어: {pair}\n사용 가능: {', '.join(PAIRS.keys())}")
+            return
+
+        if self.monitor:
+            self.monitor.set_mute(pair, True)
+        await update.message.reply_text(f"🔇 {pair} 알림이 꺼졌습니다. /unmute {pair} 로 다시 켤 수 있습니다.")
+
+    async def cmd_unmute(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        """/unmute WTI - 특정 페어 알림 켜기"""
+        if not context.args:
+            await update.message.reply_text(
+                "사용법: /unmute <PAIR>\n"
+                "예: /unmute WTI"
+            )
+            return
+
+        pair = context.args[0].upper()
+        if pair not in PAIRS:
+            await update.message.reply_text(f"지원하지 않는 페어: {pair}\n사용 가능: {', '.join(PAIRS.keys())}")
+            return
+
+        if self.monitor:
+            self.monitor.set_mute(pair, False)
+        await update.message.reply_text(f"🔔 {pair} 알림이 켜졌습니다.")
+
     async def cmd_help(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        """Handle /help command."""
+        """/help - 명령어 목록"""
         msg = (
             "📖 <b>명령어 목록</b>\n\n"
             "/status - 현재 스프레드 확인\n"
-            "/threshold PAIR VALUE - 알림 임계값 설정\n"
+            "/threshold PAIR VALUE - 알림 임계값 설정 ($)\n"
             "  예: /threshold WTI 0.30\n"
+            "/cooldown PAIR SECONDS - 알림 간격 설정\n"
+            "  예: /cooldown WTI 120\n"
+            "/mute PAIR - 알림 끄기\n"
+            "  예: /mute BRENT\n"
+            "/unmute PAIR - 알림 켜기\n"
+            "  예: /unmute BRENT\n"
             "/help - 도움말\n"
         )
         await update.message.reply_text(msg, parse_mode="HTML")
@@ -131,5 +208,8 @@ class TelegramAlertBot:
         self._app = Application.builder().token(TELEGRAM_BOT_TOKEN).build()
         self._app.add_handler(CommandHandler("status", self.cmd_status))
         self._app.add_handler(CommandHandler("threshold", self.cmd_set_threshold))
+        self._app.add_handler(CommandHandler("cooldown", self.cmd_set_cooldown))
+        self._app.add_handler(CommandHandler("mute", self.cmd_mute))
+        self._app.add_handler(CommandHandler("unmute", self.cmd_unmute))
         self._app.add_handler(CommandHandler("help", self.cmd_help))
         return self._app

@@ -21,8 +21,8 @@ class SpreadSnapshot:
     hl_price: float
     spread: float          # hl_price - bn_price (양수 = HL이 비쌈)
     spread_pct: float
-    bn_funding: float      # Binance 펀딩레이트
-    hl_funding: float      # Hyperliquid 펀딩레이트
+    bn_funding_1h: float   # Binance 펀딩레이트 (1시간 환산)
+    hl_funding_1h: float   # Hyperliquid 펀딩레이트 (1시간 기준)
     timestamp: float = field(default_factory=time.time)
 
     @property
@@ -45,6 +45,9 @@ class SpreadMonitor:
         self._last_alert_time: dict[str, float] = {}
         self._prev_direction: dict[str, str] = {}
         self._active_entry: dict[str, str] = {}
+        # Per-pair settings
+        self.alert_cooldown: dict[str, int] = {p: ALERT_COOLDOWN for p in PAIRS}
+        self.alert_muted: dict[str, bool] = {p: False for p in PAIRS}
         self._init_csv()
 
     def _init_csv(self):
@@ -53,7 +56,7 @@ class SpreadMonitor:
                 writer = csv.writer(f)
                 writer.writerow([
                     "timestamp", "pair", "bn_price", "hl_price",
-                    "spread", "spread_pct", "bn_funding", "hl_funding",
+                    "spread", "spread_pct", "bn_funding_1h", "hl_funding_1h",
                 ])
 
     def _log_csv(self, snap: SpreadSnapshot):
@@ -62,7 +65,7 @@ class SpreadMonitor:
                 writer = csv.writer(f)
                 writer.writerow([
                     snap.timestamp, snap.pair_name, snap.bn_price, snap.hl_price,
-                    snap.spread, snap.spread_pct, snap.bn_funding, snap.hl_funding,
+                    snap.spread, snap.spread_pct, snap.bn_funding_1h, snap.hl_funding_1h,
                 ])
         except Exception as e:
             logger.error("CSV write error: %s", e)
@@ -93,8 +96,11 @@ class SpreadMonitor:
             self.hyperliquid.get_funding_rate(hl_coin, hl_dex),
         )
 
-        bn_funding = bn_funding_info["lastFundingRate"] if bn_funding_info else 0.0
-        hl_funding = hl_funding_info["funding"] if hl_funding_info else 0.0
+        # Binance: 4시간 펀딩 → 1시간으로 환산 (/4)
+        # Hyperliquid: 이미 1시간 기준
+        bn_funding_4h = bn_funding_info["lastFundingRate"] if bn_funding_info else 0.0
+        bn_funding_1h = bn_funding_4h / 4.0
+        hl_funding_1h = hl_funding_info["funding"] if hl_funding_info else 0.0
 
         spread = hl_price - bn_price
         spread_pct = (spread / bn_price) * 100 if bn_price != 0 else 0
@@ -105,27 +111,28 @@ class SpreadMonitor:
             hl_price=hl_price,
             spread=spread,
             spread_pct=spread_pct,
-            bn_funding=bn_funding,
-            hl_funding=hl_funding,
+            bn_funding_1h=bn_funding_1h,
+            hl_funding_1h=hl_funding_1h,
         )
 
         self._log_csv(snapshot)
         return snapshot
 
     def check_alert(self, snapshot: SpreadSnapshot) -> dict | None:
-        """Check if this snapshot warrants an alert.
-
-        Alert types:
-          - "entry": spread exceeds threshold -> opportunity to enter
-          - "exit": spread direction reversed after entry -> opportunity to close
-        """
+        """Check if this snapshot warrants an alert."""
         pair = snapshot.pair_name
+
+        # Mute check
+        if self.alert_muted.get(pair, False):
+            return None
+
         threshold = SPREAD_THRESHOLDS.get(pair, 0.50)
         now = time.time()
 
-        # Cooldown check
+        # Cooldown check (per-pair)
         last_alert = self._last_alert_time.get(pair, 0)
-        if now - last_alert < ALERT_COOLDOWN:
+        cooldown = self.alert_cooldown.get(pair, ALERT_COOLDOWN)
+        if now - last_alert < cooldown:
             return None
 
         abs_spread = abs(snapshot.spread)
@@ -156,3 +163,9 @@ class SpreadMonitor:
 
     def set_threshold(self, pair: str, value: float):
         SPREAD_THRESHOLDS[pair] = value
+
+    def set_cooldown(self, pair: str, seconds: int):
+        self.alert_cooldown[pair] = seconds
+
+    def set_mute(self, pair: str, muted: bool):
+        self.alert_muted[pair] = muted
