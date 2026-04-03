@@ -37,6 +37,36 @@ class SpreadSnapshot:
             return "HL 숏 + BN 롱"
         return "HL 롱 + BN 숏"
 
+    @property
+    def funding_cost_per_hour(self) -> float:
+        """Net funding cost per hour per 1 unit position (USD).
+
+        Positive = we pay, Negative = we receive.
+
+        HL_CHEAP (HL롱+BN숏): HL롱은 펀딩 지불(+), BN숏은 펀딩 수취(+)
+        HL_EXPENSIVE (HL숏+BN롱): HL숏은 펀딩 수취(+), BN롱은 펀딩 지불(+)
+        """
+        if self.direction == "HL_CHEAP":
+            # HL long: pay hl_funding, BN short: receive bn_funding
+            return self.hl_funding_1h * self.hl_price - self.bn_funding_1h * self.bn_price
+        else:
+            # HL short: receive hl_funding, BN long: pay bn_funding
+            return self.bn_funding_1h * self.bn_price - self.hl_funding_1h * self.hl_price
+
+    @property
+    def breakeven_hours(self) -> float | None:
+        """Hours until funding cost eats up the spread profit.
+
+        Returns None if funding is in our favor (no breakeven concern).
+        """
+        cost = self.funding_cost_per_hour
+        if cost <= 0:
+            return None  # funding earns us money
+        spread_profit = abs(self.spread)
+        if spread_profit == 0:
+            return 0.0
+        return spread_profit / cost
+
 
 class SpreadMonitor:
     def __init__(self, binance: BinanceClient, hyperliquid: HyperliquidClient):

@@ -29,13 +29,25 @@ class TelegramAlertBot:
             logger.error("Telegram send error (%s): %s", type(e).__name__, err_msg)
 
     def _format_funding(self, snap) -> str:
-        """Format funding rates as 1h basis."""
-        return (
-            f"펀딩레이트 (1h 기준):\n"
-            f"  BN: {snap.bn_funding_1h*100:+.4f}%\n"
-            f"  HL: {snap.hl_funding_1h*100:+.4f}%\n"
-            f"  차이: {(snap.hl_funding_1h - snap.bn_funding_1h)*100:+.4f}%"
-        )
+        """Format funding rates and breakeven info."""
+        cost = snap.funding_cost_per_hour
+        be = snap.breakeven_hours
+
+        lines = [
+            f"펀딩레이트 (1h 기준):",
+            f"  BN: {snap.bn_funding_1h*100:+.4f}%",
+            f"  HL: {snap.hl_funding_1h*100:+.4f}%",
+            f"  시간당 펀딩비용: ${cost:+.4f}/unit",
+        ]
+
+        if be is None:
+            lines.append(f"  💰 펀딩이 유리한 방향 (비용 없음)")
+        else:
+            hours = int(be)
+            mins = int((be - hours) * 60)
+            lines.append(f"  ⏰ 손익분기: <b>{hours}시간 {mins}분</b> 후 손실 전환")
+
+        return "\n".join(lines)
 
     async def send_entry_alert(self, alert: dict):
         snap = alert["snapshot"]
@@ -86,12 +98,20 @@ class TelegramAlertBot:
                 cooldown = self.monitor.alert_cooldown.get(pair_name, 300)
                 muted = self.monitor.alert_muted.get(pair_name, False)
                 mute_icon = "🔇" if muted else "🔔"
+                be = snap.breakeven_hours
+                if be is None:
+                    be_text = "💰 펀딩 유리"
+                else:
+                    be_h = int(be)
+                    be_m = int((be - be_h) * 60)
+                    be_text = f"⏰ {be_h}h{be_m}m"
+
                 lines.append(
                     f"<b>{pair_name}</b> {mute_icon}\n"
                     f"  BN: ${snap.bn_price:.2f} | HL: ${snap.hl_price:.2f}\n"
                     f"  스프레드: ${snap.spread:+.2f} ({snap.spread_pct:+.2f}%)\n"
                     f"  펀딩(1h) BN: {snap.bn_funding_1h*100:+.4f}% | HL: {snap.hl_funding_1h*100:+.4f}%\n"
-                    f"  임계값: ${threshold:.2f} | 쿨다운: {cooldown}s\n"
+                    f"  손익분기: {be_text} | 임계값: ${threshold:.2f} | 쿨다운: {cooldown}s\n"
                 )
             else:
                 lines.append(f"<b>{pair_name}</b>: 가격 조회 실패\n")
