@@ -74,12 +74,12 @@ class SpreadMonitor:
 
         bn_symbol = pair["binance"]
         hl_coin = pair["hl_coin"]
-        hl_builder = pair["hl_builder"]
+        hl_dex = pair["hl_dex"]
 
         # Fetch prices concurrently
         bn_price, hl_price = await asyncio.gather(
             self.binance.get_mark_price(bn_symbol),
-            self.hyperliquid.get_mark_price(hl_coin, hl_builder),
+            self.hyperliquid.get_mark_price(hl_coin, hl_dex),
         )
 
         if bn_price is None or hl_price is None:
@@ -90,7 +90,7 @@ class SpreadMonitor:
         # Funding rates concurrently
         bn_funding_info, hl_funding_info = await asyncio.gather(
             self.binance.get_funding_rate(bn_symbol),
-            self.hyperliquid.get_funding_rate(hl_coin, hl_builder),
+            self.hyperliquid.get_funding_rate(hl_coin, hl_dex),
         )
 
         bn_funding = bn_funding_info["lastFundingRate"] if bn_funding_info else 0.0

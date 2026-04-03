@@ -37,90 +37,22 @@ class HyperliquidClient:
             logger.error("HL info unexpected error: %s", e)
             return None
 
-    # -- Standard perps endpoints --
+    async def get_dex_meta_and_contexts(self, dex: str) -> tuple[list, list] | None:
+        """Fetch metaAndAssetCtxs for a specific DEX (e.g. trade.xyz).
 
-    async def get_all_mids(self) -> dict[str, str] | None:
-        """Get all mid prices as {coin: mid_price_str}."""
-        data = await self._post_info({"type": "allMids"})
-        if isinstance(data, dict):
-            return data
-        return None
-
-    async def get_meta_and_contexts(self) -> tuple[list, list] | None:
-        """Fetch standard perps metaAndAssetCtxs."""
-        data = await self._post_info({"type": "metaAndAssetCtxs"})
+        This is the key: HIP-3 perps on trade.xyz require {"type": "metaAndAssetCtxs", "dex": "xyz"}
+        """
+        data = await self._post_info({"type": "metaAndAssetCtxs", "dex": dex})
         if data and isinstance(data, list) and len(data) == 2:
             return data[0]["universe"], data[1]
         return None
 
-    # -- Builder (HIP-3) perps endpoints --
+    async def get_mark_price(self, coin: str, dex: str = "") -> float | None:
+        """Get mark price for a HIP-3 perp coin (e.g. WTIOIL on dex=xyz)."""
+        if not dex:
+            return None
 
-    async def get_builder_meta_and_contexts(self, builder: str) -> tuple[list, list] | None:
-        """Fetch builder-deployed perps metaAndAssetCtxs.
-
-        HIP-3 builder coins require passing the builder address/name.
-        Tries: {"type": "metaAndAssetCtxs", "builder": "xyz"}
-        """
-        data = await self._post_info({"type": "metaAndAssetCtxs", "builder": builder})
-        if data and isinstance(data, list) and len(data) == 2:
-            return data[0]["universe"], data[1]
-        return None
-
-    # -- Price fetching with builder fallback --
-
-    async def get_mark_price(self, coin: str, builder: str = "") -> float | None:
-        """Get mark/mid price for a coin.
-
-        Strategy:
-        1. Try allMids with various key formats
-        2. If builder specified, try builder metaAndAssetCtxs
-        """
-        # Step 1: Try allMids (works for standard perps, might work for some builder coins)
-        mids = await self.get_all_mids()
-        if mids is not None:
-            price = self._find_in_mids(mids, coin, builder)
-            if price is not None:
-                return price
-
-        # Step 2: Try builder-specific meta (for HIP-3 coins)
-        if builder:
-            price = await self._get_builder_price_from_meta(coin, builder)
-            if price is not None:
-                return price
-
-        logger.warning("HL: could not fetch price for %s (builder=%s)", coin, builder)
-        return None
-
-    def _find_in_mids(self, mids: dict, coin: str, builder: str) -> float | None:
-        """Search for a coin in allMids response with various key formats."""
-        # Known possible formats for builder coins
-        candidates = [coin]
-        if builder:
-            candidates.extend([
-                f"{builder}:{coin}",
-                f"{builder}/{coin}",
-                f"@{builder}/{coin}",
-            ])
-
-        for key in candidates:
-            if key in mids:
-                logger.debug("HL found %s in allMids as '%s'", coin, key)
-                return float(mids[key])
-
-        # Case-insensitive exact match
-        coin_upper = coin.upper()
-        for k, v in mids.items():
-            if k.upper() == coin_upper:
-                logger.info("HL found %s in allMids as '%s' (case-insensitive)", coin, k)
-                return float(v)
-
-        # Log available keys on first miss (for debugging)
-        logger.debug("HL coin %s not in allMids. Sample keys: %s", coin, list(mids.keys())[:30])
-        return None
-
-    async def _get_builder_price_from_meta(self, coin: str, builder: str) -> float | None:
-        """Get price from builder metaAndAssetCtxs."""
-        result = await self.get_builder_meta_and_contexts(builder)
+        result = await self.get_dex_meta_and_contexts(dex)
         if result is None:
             return None
 
@@ -129,40 +61,21 @@ class HyperliquidClient:
             if meta.get("name", "").upper() == coin.upper():
                 mark_px = ctx.get("markPx")
                 if mark_px:
-                    logger.info("HL found %s price via builder meta: %s", coin, mark_px)
                     return float(mark_px)
 
-        logger.debug("HL coin %s not found in builder=%s meta", coin, builder)
+        logger.warning("HL coin %s not found in dex=%s", coin, dex)
         return None
 
-    # -- Funding rate fetching with builder fallback --
+    async def get_funding_rate(self, coin: str, dex: str = "") -> dict | None:
+        """Get current funding rate for a HIP-3 perp."""
+        if not dex:
+            return None
 
-    async def get_funding_rate(self, coin: str, builder: str = "") -> dict | None:
-        """Get current funding rate for a perp.
+        result = await self.get_dex_meta_and_contexts(dex)
+        if result is None:
+            return None
 
-        Tries standard perps first, then builder-specific.
-        """
-        # Try standard perps
-        result = await self.get_meta_and_contexts()
-        if result is not None:
-            funding = self._extract_funding(result, coin)
-            if funding is not None:
-                return funding
-
-        # Try builder perps
-        if builder:
-            result = await self.get_builder_meta_and_contexts(builder)
-            if result is not None:
-                funding = self._extract_funding(result, coin)
-                if funding is not None:
-                    return funding
-
-        logger.debug("HL funding for %s (builder=%s) not found", coin, builder)
-        return None
-
-    def _extract_funding(self, meta_result: tuple[list, list], coin: str) -> dict | None:
-        """Extract funding info from a metaAndAssetCtxs result."""
-        universe, asset_ctxs = meta_result
+        universe, asset_ctxs = result
         for meta, ctx in zip(universe, asset_ctxs):
             if meta.get("name", "").upper() == coin.upper():
                 return {
@@ -170,4 +83,6 @@ class HyperliquidClient:
                     "markPx": float(ctx.get("markPx", 0)),
                     "openInterest": float(ctx.get("openInterest", 0)),
                 }
+
+        logger.debug("HL funding for %s (dex=%s) not found", coin, dex)
         return None

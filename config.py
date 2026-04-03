@@ -11,13 +11,13 @@ TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
 PAIRS = {
     "WTI": {
         "binance": "CLUSDT",
-        "hl_coin": "CL",
-        "hl_builder": "xyz",
+        "hl_coin": "WTIOIL",
+        "hl_dex": "xyz",
     },
     "BRENT": {
         "binance": "BZUSDT",
         "hl_coin": "BRENTOIL",
-        "hl_builder": "xyz",
+        "hl_dex": "xyz",
     },
 }
 
