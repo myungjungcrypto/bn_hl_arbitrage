@@ -159,25 +159,7 @@ class SpreadMonitor:
         threshold = SPREAD_THRESHOLDS.get(pair, 0.50)
         now = time.time()
 
-        # Cooldown check (per-pair)
-        last_alert = self._last_alert_time.get(pair, 0)
-        cooldown = self.alert_cooldown.get(pair, ALERT_COOLDOWN)
-        if now - last_alert < cooldown:
-            return None
-
-        abs_spread = abs(snapshot.spread)
-
-        # Case 1: Spread exceeds threshold -> entry opportunity
-        if abs_spread >= threshold:
-            self._last_alert_time[pair] = now
-            self._active_entry[pair] = snapshot.direction
-            self._prev_direction[pair] = snapshot.direction
-            return {
-                "type": "entry",
-                "snapshot": snapshot,
-            }
-
-        # Case 2: Previously had a big spread entry, now direction reversed -> exit opportunity
+        # Case 1: Direction reversed after entry -> exit alert (쿨다운 무시)
         active = self._active_entry.get(pair)
         if active and active != snapshot.direction:
             self._last_alert_time[pair] = now
@@ -186,6 +168,25 @@ class SpreadMonitor:
                 "type": "exit",
                 "snapshot": snapshot,
                 "prev_direction": active,
+            }
+
+        # Cooldown check (entry 알림에만 적용)
+        last_alert = self._last_alert_time.get(pair, 0)
+        cooldown = self.alert_cooldown.get(pair, ALERT_COOLDOWN)
+        if now - last_alert < cooldown:
+            self._prev_direction[pair] = snapshot.direction
+            return None
+
+        abs_spread = abs(snapshot.spread)
+
+        # Case 2: Spread exceeds threshold -> entry opportunity
+        if abs_spread >= threshold:
+            self._last_alert_time[pair] = now
+            self._active_entry[pair] = snapshot.direction
+            self._prev_direction[pair] = snapshot.direction
+            return {
+                "type": "entry",
+                "snapshot": snapshot,
             }
 
         self._prev_direction[pair] = snapshot.direction
