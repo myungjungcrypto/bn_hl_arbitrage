@@ -33,9 +33,10 @@ async def monitoring_loop(monitor: SpreadMonitor, tg_bot: TelegramAlertBot):
                     continue
 
                 logger.info(
-                    "%s | BN: $%.2f | HL: $%.2f | Spread: $%+.2f (%+.2f%%)",
-                    pair_name, snapshot.bn_price, snapshot.hl_price,
-                    snapshot.spread, snapshot.spread_pct,
+                    "%s | BN: $%.2f/$%.2f | HL: $%.2f/$%.2f | Spread: $%+.2f (%+.2f%%) %s",
+                    pair_name, snapshot.bn_bid, snapshot.bn_ask,
+                    snapshot.hl_bid, snapshot.hl_ask,
+                    snapshot.spread, snapshot.spread_pct, snapshot.direction,
                 )
 
                 alert = monitor.check_alert(snapshot)

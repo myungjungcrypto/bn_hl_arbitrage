@@ -28,6 +28,13 @@ class TelegramAlertBot:
             err_msg = str(e).replace(TELEGRAM_BOT_TOKEN, "***") if TELEGRAM_BOT_TOKEN else str(e)
             logger.error("Telegram send error (%s): %s", type(e).__name__, err_msg)
 
+    def _format_prices(self, snap) -> str:
+        """Format bid/ask prices."""
+        return (
+            f"Binance: bid ${snap.bn_bid:.2f} / ask ${snap.bn_ask:.2f}\n"
+            f"Hyperliquid: bid ${snap.hl_bid:.2f} / ask ${snap.hl_ask:.2f}"
+        )
+
     def _format_funding(self, snap) -> str:
         """Format funding rates and breakeven info."""
         cost = snap.funding_cost_per_hour
@@ -53,8 +60,7 @@ class TelegramAlertBot:
         snap = alert["snapshot"]
         msg = (
             f"🔔 <b>[{snap.pair_name} 진입 기회]</b>\n\n"
-            f"Binance: <b>${snap.bn_price:.2f}</b>\n"
-            f"Hyperliquid: <b>${snap.hl_price:.2f}</b>\n"
+            f"{self._format_prices(snap)}\n"
             f"스프레드: <b>${snap.spread:+.2f}</b> ({snap.spread_pct:+.2f}%)\n\n"
             f"방향: <b>{snap.signal_text}</b>\n\n"
             f"{self._format_funding(snap)}\n"
@@ -67,8 +73,7 @@ class TelegramAlertBot:
         prev_text = "HL 롱 + BN 숏" if prev == "HL_CHEAP" else "HL 숏 + BN 롱"
         msg = (
             f"✅ <b>[{snap.pair_name} 청산 기회]</b>\n\n"
-            f"Binance: <b>${snap.bn_price:.2f}</b>\n"
-            f"Hyperliquid: <b>${snap.hl_price:.2f}</b>\n"
+            f"{self._format_prices(snap)}\n"
             f"스프레드: <b>${snap.spread:+.2f}</b> ({snap.spread_pct:+.2f}%)\n\n"
             f"기존 포지션 ({prev_text}) 청산 타이밍\n"
             f"스프레드 방향이 반전되었습니다.\n\n"
@@ -107,8 +112,9 @@ class TelegramAlertBot:
                     be_text = f"⏰ {be_h}h{be_m}m"
 
                 lines.append(
-                    f"<b>{pair_name}</b> {mute_icon}\n"
-                    f"  BN: ${snap.bn_price:.2f} | HL: ${snap.hl_price:.2f}\n"
+                    f"<b>{pair_name}</b> {mute_icon} ({snap.signal_text})\n"
+                    f"  BN: bid ${snap.bn_bid:.2f} / ask ${snap.bn_ask:.2f}\n"
+                    f"  HL: bid ${snap.hl_bid:.2f} / ask ${snap.hl_ask:.2f}\n"
                     f"  스프레드: ${snap.spread:+.2f} ({snap.spread_pct:+.2f}%)\n"
                     f"  펀딩(1h) BN: {snap.bn_funding_1h*100:+.4f}% | HL: {snap.hl_funding_1h*100:+.4f}%\n"
                     f"  손익분기: {be_text} | 임계값: ${threshold:.2f} | 쿨다운: {cooldown}s\n"

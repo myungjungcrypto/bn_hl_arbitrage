@@ -17,51 +17,48 @@ SPREAD_LOG_FILE = "spread_log.csv"
 @dataclass
 class SpreadSnapshot:
     pair_name: str
-    bn_price: float
-    hl_price: float
-    spread: float          # hl_price - bn_price (양수 = HL이 비쌈)
+    bn_bid: float
+    bn_ask: float
+    hl_bid: float
+    hl_ask: float
+    spread: float          # 실제 진입 가능한 스프레드
     spread_pct: float
-    bn_funding_1h: float   # Binance 펀딩레이트 (1시간 환산)
-    hl_funding_1h: float   # Hyperliquid 펀딩레이트 (1시간 기준)
+    bn_funding_1h: float
+    hl_funding_1h: float
+    direction: str = ""    # HL_CHEAP or HL_EXPENSIVE
     timestamp: float = field(default_factory=time.time)
 
     @property
-    def direction(self) -> str:
-        if self.spread > 0:
-            return "HL_EXPENSIVE"  # HL 숏 + BN 롱
-        return "HL_CHEAP"          # HL 롱 + BN 숏
-
-    @property
     def signal_text(self) -> str:
-        if self.spread > 0:
+        if self.direction == "HL_EXPENSIVE":
             return "HL 숏 + BN 롱"
         return "HL 롱 + BN 숏"
+
+    @property
+    def bn_mid(self) -> float:
+        return (self.bn_bid + self.bn_ask) / 2
+
+    @property
+    def hl_mid(self) -> float:
+        return (self.hl_bid + self.hl_ask) / 2
 
     @property
     def funding_cost_per_hour(self) -> float:
         """Net funding cost per hour per 1 unit position (USD).
 
         Positive = we pay, Negative = we receive.
-
-        HL_CHEAP (HL롱+BN숏): HL롱은 펀딩 지불(+), BN숏은 펀딩 수취(+)
-        HL_EXPENSIVE (HL숏+BN롱): HL숏은 펀딩 수취(+), BN롱은 펀딩 지불(+)
         """
         if self.direction == "HL_CHEAP":
-            # HL long: pay hl_funding, BN short: receive bn_funding
-            return self.hl_funding_1h * self.hl_price - self.bn_funding_1h * self.bn_price
+            return self.hl_funding_1h * self.hl_mid - self.bn_funding_1h * self.bn_mid
         else:
-            # HL short: receive hl_funding, BN long: pay bn_funding
-            return self.bn_funding_1h * self.bn_price - self.hl_funding_1h * self.hl_price
+            return self.bn_funding_1h * self.bn_mid - self.hl_funding_1h * self.hl_mid
 
     @property
     def breakeven_hours(self) -> float | None:
-        """Hours until funding cost eats up the spread profit.
-
-        Returns None if funding is in our favor (no breakeven concern).
-        """
+        """Hours until funding cost eats up the spread profit."""
         cost = self.funding_cost_per_hour
         if cost <= 0:
-            return None  # funding earns us money
+            return None
         spread_profit = abs(self.spread)
         if spread_profit == 0:
             return 0.0
@@ -75,7 +72,6 @@ class SpreadMonitor:
         self._last_alert_time: dict[str, float] = {}
         self._prev_direction: dict[str, str] = {}
         self._active_entry: dict[str, str] = {}
-        # Per-pair settings
         self.alert_cooldown: dict[str, int] = {p: ALERT_COOLDOWN for p in PAIRS}
         self.alert_muted: dict[str, bool] = {p: False for p in PAIRS}
         self._init_csv()
@@ -85,8 +81,8 @@ class SpreadMonitor:
             with open(SPREAD_LOG_FILE, "w", newline="") as f:
                 writer = csv.writer(f)
                 writer.writerow([
-                    "timestamp", "pair", "bn_price", "hl_price",
-                    "spread", "spread_pct", "bn_funding_1h", "hl_funding_1h",
+                    "timestamp", "pair", "bn_bid", "bn_ask", "hl_bid", "hl_ask",
+                    "spread", "spread_pct", "direction", "bn_funding_1h", "hl_funding_1h",
                 ])
 
     def _log_csv(self, snap: SpreadSnapshot):
@@ -94,8 +90,9 @@ class SpreadMonitor:
             with open(SPREAD_LOG_FILE, "a", newline="") as f:
                 writer = csv.writer(f)
                 writer.writerow([
-                    snap.timestamp, snap.pair_name, snap.bn_price, snap.hl_price,
-                    snap.spread, snap.spread_pct, snap.bn_funding_1h, snap.hl_funding_1h,
+                    snap.timestamp, snap.pair_name, snap.bn_bid, snap.bn_ask,
+                    snap.hl_bid, snap.hl_ask, snap.spread, snap.spread_pct,
+                    snap.direction, snap.bn_funding_1h, snap.hl_funding_1h,
                 ])
         except Exception as e:
             logger.error("CSV write error: %s", e)
@@ -109,16 +106,37 @@ class SpreadMonitor:
         hl_coin = pair["hl_coin"]
         hl_dex = pair["hl_dex"]
 
-        # Fetch prices concurrently
-        bn_price, hl_price = await asyncio.gather(
-            self.binance.get_mark_price(bn_symbol),
-            self.hyperliquid.get_mark_price(hl_coin, hl_dex),
+        # Fetch best bid/ask concurrently
+        bn_book, hl_book = await asyncio.gather(
+            self.binance.get_best_prices(bn_symbol),
+            self.hyperliquid.get_best_prices(hl_coin, hl_dex),
         )
 
-        if bn_price is None or hl_price is None:
+        if bn_book is None or hl_book is None:
             logger.warning("Could not fetch prices for %s: BN=%s HL=%s",
-                           pair_name, bn_price, hl_price)
+                           pair_name, bn_book, hl_book)
             return None
+
+        bn_bid, bn_ask = bn_book["bestBid"], bn_book["bestAsk"]
+        hl_bid, hl_ask = hl_book["bestBid"], hl_book["bestAsk"]
+
+        # 실제 진입 가능한 스프레드 계산:
+        # HL이 싸면 (HL롱+BN숏): HL ask로 사고, BN bid로 판다
+        #   spread = bn_bid - hl_ask (양수면 이득)
+        # HL이 비싸면 (HL숏+BN롱): HL bid로 팔고, BN ask로 산다
+        #   spread = hl_bid - bn_ask (양수면 이득)
+        hl_cheap_spread = bn_bid - hl_ask   # HL롱+BN숏 시 이득
+        hl_expensive_spread = hl_bid - bn_ask  # HL숏+BN롱 시 이득
+
+        if hl_cheap_spread > hl_expensive_spread:
+            direction = "HL_CHEAP"
+            spread = hl_cheap_spread
+        else:
+            direction = "HL_EXPENSIVE"
+            spread = hl_expensive_spread
+
+        bn_mid = (bn_bid + bn_ask) / 2
+        spread_pct = (spread / bn_mid) * 100 if bn_mid != 0 else 0
 
         # Funding rates concurrently
         bn_funding_info, hl_funding_info = await asyncio.gather(
@@ -126,23 +144,21 @@ class SpreadMonitor:
             self.hyperliquid.get_funding_rate(hl_coin, hl_dex),
         )
 
-        # Binance: 4시간 펀딩 → 1시간으로 환산 (/4)
-        # Hyperliquid: 이미 1시간 기준
         bn_funding_4h = bn_funding_info["lastFundingRate"] if bn_funding_info else 0.0
         bn_funding_1h = bn_funding_4h / 4.0
         hl_funding_1h = hl_funding_info["funding"] if hl_funding_info else 0.0
 
-        spread = hl_price - bn_price
-        spread_pct = (spread / bn_price) * 100 if bn_price != 0 else 0
-
         snapshot = SpreadSnapshot(
             pair_name=pair_name,
-            bn_price=bn_price,
-            hl_price=hl_price,
+            bn_bid=bn_bid,
+            bn_ask=bn_ask,
+            hl_bid=hl_bid,
+            hl_ask=hl_ask,
             spread=spread,
             spread_pct=spread_pct,
             bn_funding_1h=bn_funding_1h,
             hl_funding_1h=hl_funding_1h,
+            direction=direction,
         )
 
         self._log_csv(snapshot)
@@ -152,7 +168,6 @@ class SpreadMonitor:
         """Check if this snapshot warrants an alert."""
         pair = snapshot.pair_name
 
-        # Mute check
         if self.alert_muted.get(pair, False):
             return None
 
@@ -177,10 +192,8 @@ class SpreadMonitor:
             self._prev_direction[pair] = snapshot.direction
             return None
 
-        abs_spread = abs(snapshot.spread)
-
         # Case 2: Spread exceeds threshold -> entry opportunity
-        if abs_spread >= threshold:
+        if snapshot.spread >= threshold:
             self._last_alert_time[pair] = now
             self._active_entry[pair] = snapshot.direction
             self._prev_direction[pair] = snapshot.direction

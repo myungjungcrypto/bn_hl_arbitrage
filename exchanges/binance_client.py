@@ -21,32 +21,35 @@ class BinanceClient:
         if self._session and not self._session.closed:
             await self._session.close()
 
-    async def get_mark_price(self, symbol: str) -> float | None:
-        """Get mark price for a Binance futures symbol (e.g. CLUSDT)."""
+    async def get_best_prices(self, symbol: str) -> dict | None:
+        """Get best bid/ask from orderbook ticker (actual tradeable prices).
+
+        Returns dict with bestBid, bestAsk, midPrice.
+        """
         session = await self._get_session()
-        url = f"{BINANCE_FUTURES_BASE}/fapi/v1/premiumIndex"
+        url = f"{BINANCE_FUTURES_BASE}/fapi/v1/ticker/bookTicker"
         try:
             async with session.get(url, params={"symbol": symbol}) as resp:
                 if resp.status != 200:
-                    logger.error("Binance premiumIndex %s: HTTP %s", symbol, resp.status)
+                    logger.error("Binance bookTicker %s: HTTP %s", symbol, resp.status)
                     return None
                 data = await resp.json()
-                return float(data["markPrice"])
+                bid = float(data["bidPrice"])
+                ask = float(data["askPrice"])
+                return {
+                    "bestBid": bid,
+                    "bestAsk": ask,
+                    "midPrice": (bid + ask) / 2,
+                }
         except aiohttp.ClientError as e:
-            logger.error("Binance get_mark_price %s error: %s", symbol, e)
+            logger.error("Binance get_best_prices %s error: %s", symbol, e)
             return None
         except Exception as e:
-            logger.error("Binance get_mark_price %s unexpected error: %s", symbol, e)
+            logger.error("Binance get_best_prices %s unexpected error: %s", symbol, e)
             return None
 
     async def get_funding_rate(self, symbol: str) -> dict | None:
-        """Get current funding rate info.
-
-        Returns dict with:
-          - lastFundingRate: latest settled funding rate
-          - markPrice: current mark price
-          - nextFundingTime: next funding timestamp (ms)
-        """
+        """Get current funding rate info."""
         session = await self._get_session()
         url = f"{BINANCE_FUTURES_BASE}/fapi/v1/premiumIndex"
         try:

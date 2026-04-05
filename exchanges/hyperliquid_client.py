@@ -38,33 +38,50 @@ class HyperliquidClient:
             return None
 
     async def get_dex_meta_and_contexts(self, dex: str) -> tuple[list, list] | None:
-        """Fetch metaAndAssetCtxs for a specific DEX (e.g. trade.xyz).
-
-        This is the key: HIP-3 perps on trade.xyz require {"type": "metaAndAssetCtxs", "dex": "xyz"}
-        """
+        """Fetch metaAndAssetCtxs for a specific DEX (e.g. trade.xyz)."""
         data = await self._post_info({"type": "metaAndAssetCtxs", "dex": dex})
         if data and isinstance(data, list) and len(data) == 2:
             return data[0]["universe"], data[1]
         return None
 
-    async def get_mark_price(self, coin: str, dex: str = "") -> float | None:
-        """Get mark price for a HIP-3 perp coin (e.g. WTIOIL on dex=xyz)."""
+    async def get_best_prices(self, coin: str, dex: str = "") -> dict | None:
+        """Get best bid/ask from L2 orderbook (actual tradeable prices).
+
+        Returns dict with bestBid, bestAsk, midPrice.
+        """
         if not dex:
             return None
 
-        result = await self.get_dex_meta_and_contexts(dex)
-        if result is None:
+        data = await self._post_info({
+            "type": "l2Book",
+            "coin": coin,
+            "nSigFigs": 5,
+        })
+        if not data or not isinstance(data, dict):
             return None
 
-        universe, asset_ctxs = result
-        for meta, ctx in zip(universe, asset_ctxs):
-            if meta.get("name", "").upper() == coin.upper():
-                mark_px = ctx.get("markPx")
-                if mark_px:
-                    return float(mark_px)
+        levels = data.get("levels")
+        if not levels or len(levels) < 2:
+            return None
 
-        logger.warning("HL coin %s not found in dex=%s", coin, dex)
-        return None
+        bids = levels[0]  # [[price, size], ...]
+        asks = levels[1]
+
+        if not bids or not asks:
+            logger.warning("HL empty orderbook for %s", coin)
+            return None
+
+        best_bid = float(bids[0].get("px", 0))
+        best_ask = float(asks[0].get("px", 0))
+
+        if best_bid == 0 or best_ask == 0:
+            return None
+
+        return {
+            "bestBid": best_bid,
+            "bestAsk": best_ask,
+            "midPrice": (best_bid + best_ask) / 2,
+        }
 
     async def get_funding_rate(self, coin: str, dex: str = "") -> dict | None:
         """Get current funding rate for a HIP-3 perp."""
