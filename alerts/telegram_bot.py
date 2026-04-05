@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import logging
 from telegram import Update, Bot
 from telegram.ext import Application, CommandHandler, ContextTypes
