@@ -21,7 +21,7 @@ logging.getLogger("httpcore").setLevel(logging.WARNING)
 
 
 async def monitoring_loop(monitor: SpreadMonitor, tg_bot: TelegramAlertBot):
-    """Main polling loop: fetch prices, check spreads, send alerts."""
+    """Main polling loop: fetch prices, check spreads, send per-user alerts."""
     logger.info("Monitoring loop started (interval: %ds)", POLL_INTERVAL)
     await tg_bot.send_message("🚀 Oil Arbitrage Monitor 시작됨")
 
@@ -39,10 +39,8 @@ async def monitoring_loop(monitor: SpreadMonitor, tg_bot: TelegramAlertBot):
                     snapshot.spread, snapshot.spread_pct, snapshot.direction,
                 )
 
-                alert = monitor.check_alert(snapshot)
-                if alert:
-                    await tg_bot.send_alert(alert)
-                    logger.info("Alert sent for %s: %s", pair_name, alert["type"])
+                # Per-user alert check and send
+                await tg_bot.send_alert_to_users(snapshot)
 
             except Exception as e:
                 logger.error("Error processing %s: %s", pair_name, e)

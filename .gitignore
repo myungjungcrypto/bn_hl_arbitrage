@@ -4,3 +4,4 @@ __pycache__/
 .venv/
 venv/
 spread_log.csv
+users.json
