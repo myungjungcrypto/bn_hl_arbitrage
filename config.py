@@ -33,14 +33,6 @@ PAIRS = {
         "cex_label": "Bybit",
         "funding_interval": 8,
     },
-    "BB:BRENT": {
-        "cex": "bybit",
-        "cex_symbol": "BZUSDT",
-        "hl_coin": "xyz:BRENTOIL",
-        "hl_dex": "xyz",
-        "cex_label": "Bybit",
-        "funding_interval": 8,
-    },
 }
 
 # Spread thresholds (USD) - alert when |spread| exceeds this
@@ -51,7 +43,6 @@ SPREAD_THRESHOLDS = {
     "BN:WTI": WTI_SPREAD_THRESHOLD,
     "BN:BRENT": BRENT_SPREAD_THRESHOLD,
     "BB:WTI": float(os.getenv("BB_WTI_SPREAD_THRESHOLD", str(WTI_SPREAD_THRESHOLD))),
-    "BB:BRENT": float(os.getenv("BB_BRENT_SPREAD_THRESHOLD", str(BRENT_SPREAD_THRESHOLD))),
 }
 
 # Polling
