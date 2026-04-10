@@ -3,6 +3,7 @@ import logging
 
 from config import PAIRS, POLL_INTERVAL, TELEGRAM_BOT_TOKEN
 from exchanges.binance_client import BinanceClient
+from exchanges.bybit_client import BybitClient
 from exchanges.hyperliquid_client import HyperliquidClient
 from monitor import SpreadMonitor
 from alerts.telegram_bot import TelegramAlertBot
@@ -23,7 +24,7 @@ logging.getLogger("httpcore").setLevel(logging.WARNING)
 async def monitoring_loop(monitor: SpreadMonitor, tg_bot: TelegramAlertBot):
     """Main polling loop: fetch prices, check spreads, send per-user alerts."""
     logger.info("Monitoring loop started (interval: %ds)", POLL_INTERVAL)
-    await tg_bot.send_message("🚀 Oil Arbitrage Monitor 시작됨")
+    await tg_bot.send_message("🚀 Oil Arbitrage Monitor 시작됨 (BN+BB vs HL)")
 
     while True:
         for pair_name in PAIRS:
@@ -33,8 +34,9 @@ async def monitoring_loop(monitor: SpreadMonitor, tg_bot: TelegramAlertBot):
                     continue
 
                 logger.info(
-                    "%s | BN: $%.2f/$%.2f | HL: $%.2f/$%.2f | Spread: $%+.2f (%+.2f%%) %s",
-                    pair_name, snapshot.bn_bid, snapshot.bn_ask,
+                    "%s | %s: $%.2f/$%.2f | HL: $%.2f/$%.2f | Spread: $%+.2f (%+.2f%%) %s",
+                    pair_name, snapshot.cex_label,
+                    snapshot.cex_bid, snapshot.cex_ask,
                     snapshot.hl_bid, snapshot.hl_ask,
                     snapshot.spread, snapshot.spread_pct, snapshot.direction,
                 )
@@ -54,8 +56,11 @@ async def main():
         return
 
     binance = BinanceClient()
+    bybit = BybitClient()
     hyperliquid = HyperliquidClient()
-    monitor = SpreadMonitor(binance, hyperliquid)
+
+    clients = {"binance": binance, "bybit": bybit}
+    monitor = SpreadMonitor(clients, hyperliquid)
     tg_bot = TelegramAlertBot(monitor)
 
     app = tg_bot.build_app()
@@ -75,6 +80,7 @@ async def main():
             await app.updater.stop()
             await app.stop()
             await binance.close()
+            await bybit.close()
             await hyperliquid.close()
             logger.info("Cleanup complete.")
 

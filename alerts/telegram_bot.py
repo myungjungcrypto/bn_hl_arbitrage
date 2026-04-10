@@ -42,7 +42,7 @@ class TelegramAlertBot:
 
     def _format_prices(self, snap) -> str:
         return (
-            f"Binance: bid ${snap.bn_bid:.2f} / ask ${snap.bn_ask:.2f}\n"
+            f"{snap.cex_label}: bid ${snap.cex_bid:.2f} / ask ${snap.cex_ask:.2f}\n"
             f"Hyperliquid: bid ${snap.hl_bid:.2f} / ask ${snap.hl_ask:.2f}"
         )
 
@@ -52,7 +52,7 @@ class TelegramAlertBot:
 
         lines = [
             f"펀딩레이트 (1h 기준):",
-            f"  BN: {snap.bn_funding_1h*100:+.4f}%",
+            f"  {snap.cex_label}: {snap.cex_funding_1h*100:+.4f}%",
             f"  HL: {snap.hl_funding_1h*100:+.4f}%",
             f"  시간당 펀딩비용: ${cost:+.4f}/unit",
         ]
@@ -76,7 +76,10 @@ class TelegramAlertBot:
         )
 
     def _build_exit_msg(self, snap, prev_direction: str) -> str:
-        prev_text = "HL 롱 + BN 숏" if prev_direction == "HL_CHEAP" else "HL 숏 + BN 롱"
+        if prev_direction == "HL_CHEAP":
+            prev_text = f"HL 롱 + {snap.cex_label} 숏"
+        else:
+            prev_text = f"HL 숏 + {snap.cex_label} 롱"
         return (
             f"✅ <b>[{snap.pair_name} 청산 기회]</b>\n\n"
             f"{self._format_prices(snap)}\n"
@@ -165,10 +168,10 @@ class TelegramAlertBot:
 
                 lines.append(
                     f"<b>{pair_name}</b> {mute_icon} ({snap.signal_text})\n"
-                    f"  BN: bid ${snap.bn_bid:.2f} / ask ${snap.bn_ask:.2f}\n"
+                    f"  {snap.cex_label}: bid ${snap.cex_bid:.2f} / ask ${snap.cex_ask:.2f}\n"
                     f"  HL: bid ${snap.hl_bid:.2f} / ask ${snap.hl_ask:.2f}\n"
                     f"  스프레드: ${snap.spread:+.2f} ({snap.spread_pct:+.2f}%)\n"
-                    f"  펀딩(1h) BN: {snap.bn_funding_1h*100:+.4f}% | HL: {snap.hl_funding_1h*100:+.4f}%\n"
+                    f"  펀딩(1h) {snap.cex_label}: {snap.cex_funding_1h*100:+.4f}% | HL: {snap.hl_funding_1h*100:+.4f}%\n"
                     f"  손익분기: {be_text} | 임계값: ${threshold:.2f} | 쿨다운: {cooldown}s\n"
                 )
             else:
@@ -177,7 +180,7 @@ class TelegramAlertBot:
         await update.message.reply_text("\n".join(lines), parse_mode="HTML")
 
     async def cmd_set_threshold(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        """/threshold WTI 0.30"""
+        """/threshold BN:WTI 0.30"""
         chat_id = str(update.effective_chat.id)
         user = self.user_mgr.get(chat_id)
         if not user:
@@ -187,7 +190,8 @@ class TelegramAlertBot:
         if not context.args or len(context.args) < 2:
             await update.message.reply_text(
                 "사용법: /threshold <PAIR> <VALUE>\n"
-                "예: /threshold WTI 0.30"
+                "예: /threshold BN:WTI 0.30\n"
+                "예: /threshold BB:WTI 0.30"
             )
             return
 
@@ -206,7 +210,7 @@ class TelegramAlertBot:
         await update.message.reply_text(f"✅ {pair} 임계값: ${value:.2f}로 설정됨")
 
     async def cmd_set_cooldown(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        """/cooldown WTI 120"""
+        """/cooldown BN:WTI 120"""
         chat_id = str(update.effective_chat.id)
         user = self.user_mgr.get(chat_id)
         if not user:
@@ -216,7 +220,8 @@ class TelegramAlertBot:
         if not context.args or len(context.args) < 2:
             await update.message.reply_text(
                 "사용법: /cooldown <PAIR> <SECONDS>\n"
-                "예: /cooldown WTI 120"
+                "예: /cooldown BN:WTI 120\n"
+                "예: /cooldown BB:WTI 120"
             )
             return
 
@@ -235,7 +240,7 @@ class TelegramAlertBot:
         await update.message.reply_text(f"✅ {pair} 알림 간격: {seconds}초로 설정됨")
 
     async def cmd_mute(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        """/mute WTI"""
+        """/mute BN:WTI"""
         chat_id = str(update.effective_chat.id)
         user = self.user_mgr.get(chat_id)
         if not user:
@@ -243,7 +248,11 @@ class TelegramAlertBot:
             return
 
         if not context.args:
-            await update.message.reply_text("사용법: /mute <PAIR>\n예: /mute WTI")
+            await update.message.reply_text(
+                "사용법: /mute <PAIR>\n"
+                "예: /mute BN:WTI\n"
+                "예: /mute BB:BRENT"
+            )
             return
 
         pair = context.args[0].upper()
@@ -255,7 +264,7 @@ class TelegramAlertBot:
         await update.message.reply_text(f"🔇 {pair} 알림이 꺼졌습니다. /unmute {pair} 로 다시 켤 수 있습니다.")
 
     async def cmd_unmute(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
-        """/unmute WTI"""
+        """/unmute BN:WTI"""
         chat_id = str(update.effective_chat.id)
         user = self.user_mgr.get(chat_id)
         if not user:
@@ -263,7 +272,11 @@ class TelegramAlertBot:
             return
 
         if not context.args:
-            await update.message.reply_text("사용법: /unmute <PAIR>\n예: /unmute WTI")
+            await update.message.reply_text(
+                "사용법: /unmute <PAIR>\n"
+                "예: /unmute BN:WTI\n"
+                "예: /unmute BB:BRENT"
+            )
             return
 
         pair = context.args[0].upper()
@@ -276,19 +289,22 @@ class TelegramAlertBot:
 
     async def cmd_help(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """/help"""
+        pairs_list = ", ".join(PAIRS.keys())
         msg = (
             "📖 <b>명령어 목록</b>\n\n"
             "/start - 알림 등록\n"
             "/status - 현재 스프레드 확인\n"
             "/threshold PAIR VALUE - 알림 임계값 설정 ($)\n"
-            "  예: /threshold WTI 0.30\n"
+            "  예: /threshold BN:WTI 0.30\n"
+            "  예: /threshold BB:WTI 0.30\n"
             "/cooldown PAIR SECONDS - 알림 간격 설정\n"
-            "  예: /cooldown WTI 120\n"
+            "  예: /cooldown BN:WTI 120\n"
             "/mute PAIR - 알림 끄기\n"
-            "  예: /mute BRENT\n"
+            "  예: /mute BB:BRENT\n"
             "/unmute PAIR - 알림 켜기\n"
-            "  예: /unmute BRENT\n"
-            "/help - 도움말\n"
+            "  예: /unmute BB:BRENT\n"
+            "/help - 도움말\n\n"
+            f"지원 페어: {pairs_list}\n"
         )
         await update.message.reply_text(msg, parse_mode="HTML")
 

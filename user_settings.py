@@ -23,6 +23,21 @@ class UserSettings:
     active_entry: dict[str, str] = field(default_factory=dict)
 
 
+def _migrate_keys(old_dict: dict, default_factory) -> dict:
+    """Migrate old 'WTI'/'BRENT' keys to new 'BN:WTI'/'BB:WTI' format."""
+    defaults = default_factory()
+    result = dict(defaults)
+    for key, value in old_dict.items():
+        if ":" not in key:
+            # Old format: apply value to all CEX prefixes for this commodity
+            for pair_key in defaults:
+                if pair_key.endswith(f":{key}"):
+                    result[pair_key] = value
+        else:
+            result[key] = value
+    return result
+
+
 class UserManager:
     def __init__(self):
         self.users: dict[str, UserSettings] = {}
@@ -34,14 +49,35 @@ class UserManager:
         try:
             with open(USERS_FILE) as f:
                 data = json.load(f)
+            migrated = False
             for chat_id, settings in data.items():
+                raw_thresholds = settings.get("thresholds", {})
+                raw_cooldowns = settings.get("cooldowns", {})
+                raw_muted = settings.get("muted", {})
+
+                # Check if migration is needed (old keys without ':')
+                needs_migration = any(":" not in k for k in raw_thresholds)
+
+                if needs_migration:
+                    migrated = True
+                    thresholds = _migrate_keys(raw_thresholds, lambda: dict(SPREAD_THRESHOLDS))
+                    cooldowns = _migrate_keys(raw_cooldowns, lambda: {p: ALERT_COOLDOWN for p in PAIRS})
+                    muted = _migrate_keys(raw_muted, lambda: {p: False for p in PAIRS})
+                else:
+                    thresholds = raw_thresholds
+                    cooldowns = raw_cooldowns
+                    muted = raw_muted
+
                 self.users[chat_id] = UserSettings(
                     chat_id=chat_id,
-                    thresholds=settings.get("thresholds", dict(SPREAD_THRESHOLDS)),
-                    cooldowns=settings.get("cooldowns", {p: ALERT_COOLDOWN for p in PAIRS}),
-                    muted=settings.get("muted", {p: False for p in PAIRS}),
+                    thresholds=thresholds,
+                    cooldowns=cooldowns,
+                    muted=muted,
                 )
             logger.info("Loaded %d users from %s", len(self.users), USERS_FILE)
+            if migrated:
+                self._save()
+                logger.info("Migrated user settings to new composite key format")
         except Exception as e:
             logger.error("Failed to load users: %s", e)
 
