@@ -90,3 +90,33 @@ class BybitClient:
         except Exception as e:
             logger.error("Bybit get_funding_rate %s unexpected error: %s", symbol, e)
             return None
+
+    async def get_funding_interval_hours(self, symbol: str) -> int | None:
+        """Fetch funding interval for a Bybit linear symbol.
+
+        /v5/market/instruments-info reports fundingInterval in minutes
+        (60/240/480); we divide by 60 to return hours (1/4/8).
+        """
+        session = await self._get_session()
+        url = f"{BYBIT_BASE}/v5/market/instruments-info"
+        try:
+            async with session.get(url, params={"category": "linear", "symbol": symbol}) as resp:
+                if resp.status != 200:
+                    logger.error("Bybit instruments-info %s: HTTP %s", symbol, resp.status)
+                    return None
+                data = await resp.json()
+                if data.get("retCode") != 0:
+                    logger.error("Bybit instruments-info %s: %s", symbol, data.get("retMsg"))
+                    return None
+                items = data.get("result", {}).get("list", [])
+                if not items:
+                    logger.error("Bybit instruments-info %s: empty list", symbol)
+                    return None
+                minutes = int(items[0]["fundingInterval"])
+                return minutes // 60
+        except aiohttp.ClientError as e:
+            logger.error("Bybit get_funding_interval_hours %s error: %s", symbol, e)
+            return None
+        except Exception as e:
+            logger.error("Bybit get_funding_interval_hours %s unexpected error: %s", symbol, e)
+            return None

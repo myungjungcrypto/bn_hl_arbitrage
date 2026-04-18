@@ -68,7 +68,53 @@ class SpreadMonitor:
     def __init__(self, clients: dict, hyperliquid: HyperliquidClient):
         self.clients = clients  # {"binance": BinanceClient, "bybit": BybitClient}
         self.hyperliquid = hyperliquid
+        self.funding_intervals: dict[tuple[str, str], int] = {}
         self._init_csv()
+
+    async def refresh_funding_intervals(self) -> None:
+        """Re-query every CEX for funding interval. On per-exchange failure,
+        keep the existing cached value for that exchange's symbols; never zero out.
+        """
+        binance_symbols = {p["cex_symbol"] for p in PAIRS.values() if p["cex"] == "binance"}
+        bybit_symbols = [p["cex_symbol"] for p in PAIRS.values() if p["cex"] == "bybit"]
+
+        tasks = []
+        binance_client = self.clients.get("binance")
+        bybit_client = self.clients.get("bybit")
+
+        if binance_client is not None and binance_symbols:
+            tasks.append(("binance_map", binance_client.get_funding_interval_hours_map()))
+        for sym in bybit_symbols:
+            if bybit_client is not None:
+                tasks.append((("bybit", sym), bybit_client.get_funding_interval_hours(sym)))
+
+        results = await asyncio.gather(*(t[1] for t in tasks), return_exceptions=True)
+
+        updates: dict[tuple[str, str], int] = {}
+        for (tag, _), res in zip(tasks, results):
+            if tag == "binance_map":
+                if isinstance(res, Exception) or res is None:
+                    logger.warning("Binance fundingInfo fetch failed; keeping cached intervals")
+                    continue
+                for sym in binance_symbols:
+                    updates[("binance", sym)] = res.get(sym, 8)  # 8h default for missing symbols
+            else:
+                cex_key, sym = tag
+                if isinstance(res, Exception) or res is None:
+                    logger.warning("Bybit fundingInterval %s fetch failed; keeping cached value", sym)
+                    continue
+                updates[(cex_key, sym)] = res
+
+        for key, new_hours in updates.items():
+            prev = self.funding_intervals.get(key)
+            if prev is None:
+                logger.info("Funding interval initialized: %s:%s = %dh", key[0], key[1], new_hours)
+            elif prev != new_hours:
+                logger.warning(
+                    "Funding interval CHANGED: %s:%s %dh -> %dh",
+                    key[0], key[1], prev, new_hours,
+                )
+            self.funding_intervals[key] = new_hours
 
     def _init_csv(self):
         if not os.path.exists(SPREAD_LOG_FILE):
@@ -107,7 +153,6 @@ class SpreadMonitor:
         cex_symbol = pair["cex_symbol"]
         hl_coin = pair["hl_coin"]
         hl_dex = pair["hl_dex"]
-        funding_interval = pair["funding_interval"]
         cex_label = pair["cex_label"]
 
         cex_book, hl_book = await asyncio.gather(
@@ -141,6 +186,7 @@ class SpreadMonitor:
             self.hyperliquid.get_funding_rate(hl_coin, hl_dex),
         )
 
+        funding_interval = self.funding_intervals.get((cex_key, cex_symbol), 8)
         cex_funding_raw = cex_funding_info["lastFundingRate"] if cex_funding_info else 0.0
         cex_funding_1h = cex_funding_raw / funding_interval
         hl_funding_1h = hl_funding_info["funding"] if hl_funding_info else 0.0

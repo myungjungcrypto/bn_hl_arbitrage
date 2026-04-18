@@ -21,6 +21,21 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("httpcore").setLevel(logging.WARNING)
 
 
+FUNDING_INTERVAL_REFRESH_SECONDS = 3600
+
+
+async def funding_interval_refresh_loop(monitor: SpreadMonitor):
+    while True:
+        try:
+            await asyncio.sleep(FUNDING_INTERVAL_REFRESH_SECONDS)
+            await monitor.refresh_funding_intervals()
+        except asyncio.CancelledError:
+            logger.info("Funding interval refresh loop cancelled")
+            raise
+        except Exception as e:
+            logger.error("Funding interval refresh failed: %s", e)
+
+
 async def monitoring_loop(monitor: SpreadMonitor, tg_bot: TelegramAlertBot):
     """Main polling loop: fetch prices, check spreads, send per-user alerts."""
     logger.info("Monitoring loop started (interval: %ds)", POLL_INTERVAL)
@@ -61,6 +76,7 @@ async def main():
 
     clients = {"binance": binance, "bybit": bybit}
     monitor = SpreadMonitor(clients, hyperliquid)
+    refresh_task: asyncio.Task | None = None
     tg_bot = TelegramAlertBot(monitor)
 
     app = tg_bot.build_app()
@@ -70,6 +86,8 @@ async def main():
         await app.updater.start_polling(drop_pending_updates=True)
 
         try:
+            await monitor.refresh_funding_intervals()
+            refresh_task = asyncio.create_task(funding_interval_refresh_loop(monitor))
             await monitoring_loop(monitor, tg_bot)
         except (asyncio.CancelledError, KeyboardInterrupt):
             logger.info("Shutting down...")
@@ -77,6 +95,12 @@ async def main():
             logger.error("Unexpected error in monitoring loop: %s", e)
         finally:
             logger.info("Cleaning up...")
+            if refresh_task:
+                refresh_task.cancel()
+                try:
+                    await refresh_task
+                except asyncio.CancelledError:
+                    pass
             await app.updater.stop()
             await app.stop()
             await binance.close()

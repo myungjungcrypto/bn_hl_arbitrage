@@ -15,7 +15,6 @@ PAIRS = {
         "hl_coin": "xyz:CL",
         "hl_dex": "xyz",
         "cex_label": "Binance",
-        "funding_interval": 4,
     },
     "BN:BRENT": {
         "cex": "binance",
@@ -23,7 +22,6 @@ PAIRS = {
         "hl_coin": "xyz:BRENTOIL",
         "hl_dex": "xyz",
         "cex_label": "Binance",
-        "funding_interval": 4,
     },
     "BB:WTI": {
         "cex": "bybit",
@@ -31,7 +29,6 @@ PAIRS = {
         "hl_coin": "xyz:CL",
         "hl_dex": "xyz",
         "cex_label": "Bybit",
-        "funding_interval": 8,
     },
 }
 

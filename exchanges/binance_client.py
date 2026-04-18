@@ -71,3 +71,27 @@ class BinanceClient:
         except Exception as e:
             logger.error("Binance get_funding_rate %s unexpected error: %s", symbol, e)
             return None
+
+    async def get_funding_interval_hours_map(self) -> dict[str, int] | None:
+        """Fetch per-symbol funding interval (hours) from Binance.
+
+        /fapi/v1/fundingInfo only lists symbols with non-default intervals;
+        anything missing from the response defaults to 8h. Returns None on
+        failure so the caller can distinguish "fetch failed" from "no symbols
+        have non-default intervals" (empty dict).
+        """
+        session = await self._get_session()
+        url = f"{BINANCE_FUTURES_BASE}/fapi/v1/fundingInfo"
+        try:
+            async with session.get(url) as resp:
+                if resp.status != 200:
+                    logger.error("Binance fundingInfo: HTTP %s", resp.status)
+                    return None
+                data = await resp.json()
+                return {item["symbol"]: int(item["fundingIntervalHours"]) for item in data}
+        except aiohttp.ClientError as e:
+            logger.error("Binance get_funding_interval_hours_map error: %s", e)
+            return None
+        except Exception as e:
+            logger.error("Binance get_funding_interval_hours_map unexpected error: %s", e)
+            return None
